@@ -1369,6 +1369,12 @@ feedback and full qualification, including exact-revision release qualification,
 require coverage and both preflights. A failed, canceled, skipped or missing
 selected quality job still fails the required gate.
 
+The preflights and daily sweep use the same sparse checkout. When adding a
+test to either Vitest configuration or the TypeScript checker project, check
+that both workflows include its path. The checkout test in
+`tests/boundary/filesystem/ciChangeScope.test.ts` checks the configured files
+against the Git patterns.
+
 The separate **Mutation sweep** workflow runs both complete configurations daily
 and on manual dispatch. Each isolated job has a 90-minute budget and passes
 `--concurrency 4` for its 4-vCPU runner; Stryker divides concurrency between
@@ -1402,17 +1408,26 @@ verification keeps every tracked file for the repository skill snapshot.
 
 When fast CI runs the complete portable suite, the source-only projects start
 after classification, independently of build and static checks. The source
-job and fast selections containing only source projects skip acceptance,
-boundary and process-global test files unless the provider capability or
-lifecycle checks reference them. The planner reads both case lists to keep
-those files available. Mixed selections keep every test.
+job skips tests in `BUILT_TEST_PROJECTS` except those listed in the provider
+capability and lifecycle checks. Ten shards run the built-dependent tests
+after the build. The Linux x64 shard checks out and runs the tests listed in
+`LINUX_X64_BUILT_TEST_FILES`. The ARM64 shards check out the built projects
+and the source tests inspected by the change scope and curated Windows
+checks. They split the remaining built tests.
 
-Ten shards run the built-dependent tests after the build. The Linux x64 shard
-checks out and runs the tests listed in `LINUX_X64_BUILT_TEST_FILES`. The
-ARM64 shards split the remaining built tests. Fast selections containing
-only built projects use the built checkout. Full qualification keeps twelve
-complete Vitest shards with coverage. Neither tier
-retries tests. Canonical project ownership lives in
+For a fast PR selection, each shard checks out the selected tests before
+Vitest divides the work. Some tests inspect other suites. The provider
+capability and lifecycle checks each keep the tests they cite. The change
+scope test needs the reverse tools, packet capture and Rizin tests. The
+curated Windows check needs the package lane and focused package tests.
+Only selections that run these checks need those extra files.
+
+If a selected file is a symlink or its name could change a sparse pattern,
+the test and report jobs both fall back to their wider checkouts. Full
+qualification keeps twelve complete Vitest shards with coverage. Neither
+tier retries tests.
+
+Canonical project ownership lives in
 `scripts/lib/test-projects.mjs`, shared by Vitest, CI group execution, and
 development-test preparation. A test importing compiled
 verifier code belongs to the built group even if its directory is conformance.
@@ -1436,6 +1451,16 @@ Windows verification. The required **Portable tests** job checks the shard resul
 and upload confirmation. It merges the blobs itself for pending Windows files,
 missing or failed results, and multi-shard plans. Both paths produce JUnit, JSON
 and module timing reports.
+
+Apple format checks and Windows portable checks keep the build inputs and
+fixtures and skip test modules. A selected macOS run uses the same checkout
+rules as its Linux shard. Apple test discovery and Windows typechecking keep
+the full test inventory.
+
+The Windows capability and installed-package jobs check out all candidate
+tests. The build confirms which of them need Windows. Package verification
+also keeps the curated suite and its Node 22 checks. When candidates exceed
+the selection cap or cannot be represented safely, both jobs keep all tests.
 
 When the Windows capability job runs the curated suite, it adds any affected
 files from a single selected shard to that same run. The separate affected
@@ -1756,24 +1781,39 @@ whole repository.
 Fast PRs can also focus on one of these groups along with tests and
 `CHANGELOG.md`:
 
+- The module test table (`scripts/ci/test-owners.mjs`) maps source and
+  helper paths to tests that exercise them. Editing the table runs every
+  test it names, together with the routing and selection checks.
+- The import and fixture scanner (`scripts/ci/test-references.mjs`) runs
+  routing, selection and Nix workflow checks.
+- The change planner (`scripts/ci/change-plan.mjs` and its declaration) runs
+  routing, selection and required-job tests. Changes to the entry point
+  (`plan.mjs`) or the selector (`test-selection.mjs`) still run the complete
+  fast suite.
+- The portable test report and history lookup cover report generation,
+  timing history and shard sequencing.
+- The static check reporter and duplicate report path helper cover diagnostics,
+  task caching, typed lint and failure reports.
 - The scheduled timing workflow, batch collector, failure reporter and its
   declaration cover both ends of the batch manifest, job parsing and routing.
+- The shared job parser (`scripts/ci/job-timings.mjs`) runs both the
+  portable report and scheduled timing tests because test history and
+  failure reports read the same job pages.
 - The cache retention workflow and script cover retention and cache policy.
 - The Darwin gate candidate and detection scripts cover test discovery,
   reporting and selection. The native macOS tests and formats jobs still
   run, and Windows confirmation still applies.
 
 Each group includes the shared workflow checks. Crossing groups or losing
-an input or test owner restores the complete fast suite. Changes to
-`job-timings.mjs` still run it because test history also uses that parser.
+an input or test owner restores the complete fast suite.
 
-On fast PRs, changes to the path table, portable test selector, Darwin gate
-scripts and cache retention script do not by themselves require the Linux
-installed-package check. They can accompany the cache retention workflow,
-tests excluded from the build, `CHANGELOG.md` and this guide. Other edits
-or missing changed inputs keep the runtime baseline. Package tests and
-platform rules still apply, including the Windows native build when a
-Windows test needs it.
+On fast PRs, the path and module test tables, portable test selector,
+import and fixture scanner, Darwin gate scripts and cache retention script
+can change without triggering the Linux installed-package check. They can
+accompany the cache retention workflow, tests excluded from the build,
+`CHANGELOG.md` and this guide. Other edits or missing changed inputs keep
+the runtime baseline. Package tests and platform rules still apply,
+including the Windows native build when a Windows test needs it.
 
 The PR falls back to the complete fast suite when it cannot decide:
 

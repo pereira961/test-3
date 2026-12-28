@@ -128,10 +128,11 @@ jobs:
       windows_test_candidates: ${{ steps.plan.outputs.windows_test_candidates }}
       test_mode: ${{ steps.plan.outputs.test_mode }}
       test_shards: ${{ steps.plan.outputs.test_shards }}
-      test_shards_built_only: ${{ steps.plan.outputs.test_shards_built_only }}
+      test_shard_checkout: ${{ steps.plan.outputs.test_shard_checkout }}
       test_source_checkout: ${{ steps.plan.outputs.test_source_checkout }}
       test_x64_shards: ${{ steps.plan.outputs.test_x64_shards }}
       test_x64_checkout: ${{ steps.plan.outputs.test_x64_checkout }}
+      test_windows_checkout: ${{ steps.plan.outputs.test_windows_checkout }}
       test_report_checkout: ${{ steps.plan.outputs.test_report_checkout }}
       test_shard_job: ${{ steps.plan.outputs.test_shard_job }}
       typed_lint_files: ${{ steps.plan.outputs.typed_lint_files }}
@@ -294,14 +295,12 @@ jobs:
             !/website/public/assets/**/*.jpg
             !/website/public/assets/**/*.mp4
             !/website/public/contributors/avatars.png
-            ${{ github.job == needs.changes.outputs.test_shard_job && needs.changes.outputs.test_shards_built_only == 'true' && '!/src/**/*.test.ts' || '' }}
-            /src/application/Update.test.ts
-            /src/contracts/**/*.test.ts
-            /src/ghidra/**/*.test.ts
-            /src/process/**/*.test.ts
-            /src/windows/**/*.test.ts
-            ${{ (github.job == 'test-source' || (github.job == needs.changes.outputs.test_shard_job && needs.changes.outputs.test_mode == 'selected')) && needs.changes.outputs.test_source_checkout && fromJSON(needs.changes.outputs.test_source_checkout) || '' }}
+            ${{ (github.job == needs.changes.outputs.test_shard_job || (github.job == 'apple-artifacts' && env.NATIVE_SUITE == 'selected')) && needs.changes.outputs.test_shard_checkout && fromJSON(needs.changes.outputs.test_shard_checkout) || '' }}
+            ${{ github.job == 'test-source' && needs.changes.outputs.test_source_checkout && fromJSON(needs.changes.outputs.test_source_checkout) || '' }}
             ${{ github.job == needs.changes.outputs.test_shard_job && runner.arch == 'X64' && needs.changes.outputs.test_x64_checkout && fromJSON(needs.changes.outputs.test_x64_checkout) || '' }}
+            ${{ github.job == 'apple-artifacts' && env.NATIVE_SUITE == 'formats' && '!/**/*.test.ts' || '' }}
+            ${{ github.job == 'windows-curated' && env.NATIVE_SUITE == 'portable' && '!/**/*.test.ts' || '' }}
+            ${{ github.job == 'windows-curated' && (env.NATIVE_SUITE == 'capabilities' || env.NATIVE_SUITE == 'package') && needs.changes.outputs.test_windows_checkout && fromJSON(needs.changes.outputs.test_windows_checkout) || '' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           package-manager-cache: false
@@ -540,8 +539,8 @@ jobs:
         if: ${{ !cancelled() && (success() || steps.source.outcome == 'failure') }}
         with:
           name: vitest-report-source
-          compression-level: &report-compression >-
-            ${{ needs.changes.outputs.tier == 'full' && 4 ||
+          compression-level: &blob-compression >-
+            ${{ needs.changes.outputs.tier == 'full' && 2 ||
                 needs.changes.outputs.test_mode == 'full' && 5 || 6 }}
           overwrite: true
           path: .vitest/blob/*
@@ -638,7 +637,7 @@ jobs:
           steps.built.outcome == 'failure' || steps.selected.outcome == 'failure')
         with:
           name: vitest-report-built-${{ strategy.job-index }}
-          compression-level: *report-compression
+          compression-level: *blob-compression
           path: .vitest/blob/*
           include-hidden-files: true
           if-no-files-found: error
@@ -683,7 +682,9 @@ jobs:
         if: steps.single_inventory.outcome == 'success' && steps.single_inventory.outputs.ready == 'true'
         with:
           name: test-results
-          compression-level: *report-compression
+          compression-level: &report-compression >-
+            ${{ needs.changes.outputs.tier == 'full' && 4 ||
+                needs.changes.outputs.test_mode == 'full' && 5 || 6 }}
           overwrite: true
           path: |
             test-results.xml
@@ -718,7 +719,15 @@ jobs:
             /website/README.md
             /website/public/assets/licenses/
             !/src/**/*.test.ts
-            /src/process/**/*.test.ts
+            /src/process/ExecFileOutput.test.ts
+            !/tests/**/*.test.ts
+            /tests/composition/**/*.test.ts
+            /tests/boundary/*/[Cc]utter*.test.ts
+            /tests/boundary/*/[Gg]db*.test.ts
+            /tests/boundary/*/[Rr]izin*.test.ts
+            /tests/boundary/*/reverseEngineering*.test.ts
+            /tests/boundary/*/*SnapshotReplay*.test.ts
+            /tests/boundary/process/ownedDebuggerSession.test.ts
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           package-manager-cache: false
@@ -1041,7 +1050,7 @@ jobs:
           const pick = (source, names) => Object.fromEntries(names.map(name => [name, source[name]]));
           console.log(JSON.stringify({
             engines, overrides,
-            dependencies: pick(dependencies, suite ? ["zod"] : ["zod", "@babel/parser", "@babel/types"]),
+            dependencies: suite ? {} : pick(dependencies, ["@babel/parser", "@babel/types"]),
             devDependencies: pick(devDependencies, suite
               ? ["vitest", "@vitest/coverage-v8", "@vitest/istanbul-lib-report"]
               : ["vitest", "@babel/traverse"]),
@@ -1371,6 +1380,8 @@ jobs:
     name: Real Apple artifact CLI/MCP E2E (${{ matrix.suite }})
     needs: [changes, static, build]
     if: needs.changes.outputs.apple == 'true' && needs.build.outputs.apple_test_gate != 'false'
+    env:
+      NATIVE_SUITE: ${{ matrix.suite }}
     strategy:
       fail-fast: false
       matrix:
@@ -1473,6 +1484,8 @@ jobs:
     name: Windows capability and package lane (${{ matrix.suite }})
     needs: [changes, static, build, windows-native-build]
     if: needs.build.outputs.windows_curated == 'true'
+    env:
+      NATIVE_SUITE: ${{ matrix.suite }}
     strategy:
       fail-fast: false
       matrix:
