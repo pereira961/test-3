@@ -56,20 +56,12 @@ jobs:
         ${{ inputs.source_sha == '' &&
         ((github.event_name == 'push' && vars.REA_CI_FULL_ON_PUSH == 'true') ||
         (github.event_name == 'schedule' && github.event.schedule == '23 1,5,7,11,13,17,19,23 * * *')) }}
-      PR_CLASSIFIER_INPUTS: |
+      PR_PARSER_INPUTS: |
         /.gitattributes
         /.npmrc
-        /*.json
-        /*.[tj]s
-        /*.[cm][tj]s
-        /scripts/**/*.[tj]s
-        /scripts/**/*.[cm][tj]s
-        /tests/**/*.[tj]s
-        /tests/**/*.[cm][tj]s
-        **/*.test.ts
-        **/*.fixture*.ts
-        /.github/
-        /.husky/
+        /package.json
+        /package-lock.json
+        /npm-shrinkwrap.json
     permissions:
       contents: read
       actions: read
@@ -137,11 +129,20 @@ jobs:
       test_mode: ${{ steps.plan.outputs.test_mode }}
       test_shards: ${{ steps.plan.outputs.test_shards }}
       test_shards_built_only: ${{ steps.plan.outputs.test_shards_built_only }}
+      test_source_checkout: ${{ steps.plan.outputs.test_source_checkout }}
       test_x64_shards: ${{ steps.plan.outputs.test_x64_shards }}
       test_x64_checkout: ${{ steps.plan.outputs.test_x64_checkout }}
+      test_report_checkout: ${{ steps.plan.outputs.test_report_checkout }}
       test_shard_job: ${{ steps.plan.outputs.test_shard_job }}
       typed_lint_files: ${{ steps.plan.outputs.typed_lint_files }}
     steps:
+      - name: Detect path-limited Git backfill
+        id: backfill
+        run: |
+          if [[ $(git version) =~ ^git\ version\ ([0-9]+)\.([0-9]+) ]] &&
+            (( BASH_REMATCH[1] > 2 || (BASH_REMATCH[1] == 2 && BASH_REMATCH[2] >= 55) )); then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         env: &checkout-http-stall
           GIT_HTTP_LOW_SPEED_LIMIT: "1"
@@ -159,7 +160,9 @@ jobs:
             /scripts/lib/docs-facts.mjs
             /scripts/lib/test-projects.mjs
             /scripts/verify/source-tokens.mjs
-            ${{ github.event_name == 'pull_request' && env.CI_FULL != 'true' && env.PR_CLASSIFIER_INPUTS || '' }}
+            /tests/conformance/providerCapabilityCases.ts
+            /tests/support/providerLifecycleCoverage.ts
+            ${{ github.event_name == 'pull_request' && env.CI_FULL != 'true' && (steps.backfill.outputs.available == 'true' && env.PR_PARSER_INPUTS || '/*') || '' }}
       - name: Check pull request history
         id: history
         if: github.event_name == 'pull_request' && env.CI_FULL != 'true'
@@ -244,6 +247,7 @@ jobs:
         env:
           BASE_SHA: ${{ steps.baseline.outputs.base || github.event.pull_request.base.sha }}
           CI_RECORD_TEST_SHADOW: "true"
+          CI_PREFETCH_SOURCES: ${{ steps.backfill.outputs.available }}
           CI_COMMENT_MERGE: ${{ steps.comments.outputs.merge }}
           BASELINE_REASON: ${{ steps.baseline.outputs.reason }}
           HEAD_SHA: ${{ inputs.source_sha || github.event.pull_request.head.sha || github.sha }}
@@ -278,6 +282,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: ${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && inputs.source_sha == '')) && 2 || 1 }}
+          sparse-checkout-cone-mode: false
+          sparse-checkout: &portable-paths |
+            /*
+            !/docs/assets/**/*.jpg
+            !/docs/assets/*.png
+            ${{ github.job != 'static' && '!/docs/releases/*.contributions.json' || '' }}
+            !/website/artwork/*.png
+            !/website/locales/*/messages.po
+            !/website/locales/messages.pot
+            !/website/public/assets/**/*.jpg
+            !/website/public/assets/**/*.mp4
+            !/website/public/contributors/avatars.png
+            ${{ github.job == needs.changes.outputs.test_shard_job && needs.changes.outputs.test_shards_built_only == 'true' && '!/src/**/*.test.ts' || '' }}
+            /src/application/Update.test.ts
+            /src/contracts/**/*.test.ts
+            /src/ghidra/**/*.test.ts
+            /src/process/**/*.test.ts
+            /src/windows/**/*.test.ts
+            ${{ (github.job == 'test-source' || (github.job == needs.changes.outputs.test_shard_job && needs.changes.outputs.test_mode == 'selected')) && needs.changes.outputs.test_source_checkout && fromJSON(needs.changes.outputs.test_source_checkout) || '' }}
+            ${{ github.job == needs.changes.outputs.test_shard_job && runner.arch == 'X64' && needs.changes.outputs.test_x64_checkout && fromJSON(needs.changes.outputs.test_x64_checkout) || '' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           package-manager-cache: false
@@ -307,6 +331,7 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           test "$(git rev-parse HEAD^2)" = "${PR_HEAD:?}"
+          git diff --cached --no-renames --shortstat HEAD^1 --
           node --run lint:comments -- --staged HEAD^1
       - name: Check source comments landed on main
         if: github.event_name == 'push' && inputs.source_sha == ''
@@ -318,6 +343,7 @@ jobs:
             if ! git cat-file -e "$1^{commit}" 2>/dev/null; then
               git fetch --no-tags --depth=1 origin "$1"
             fi
+            git diff --cached --no-renames --shortstat "$1" --
             node --run lint:comments -- --staged "$1"
           }
           check_comments_since "${PUSH_BASE:?}"
@@ -414,24 +440,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: &portable-checkout
           sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /*
-            !/docs/assets/**/*.jpg
-            !/docs/assets/*.png
-            !/docs/releases/*.contributions.json
-            !/website/artwork/*.png
-            !/website/locales/*/messages.po
-            !/website/locales/messages.pot
-            !/website/public/assets/**/*.jpg
-            !/website/public/assets/**/*.mp4
-            !/website/public/contributors/avatars.png
-            ${{ github.job == needs.changes.outputs.test_shard_job && needs.changes.outputs.test_shards_built_only == 'true' && '!/src/**/*.test.ts' || '' }}
-            /src/application/Update.test.ts
-            /src/contracts/**/*.test.ts
-            /src/ghidra/**/*.test.ts
-            /src/process/**/*.test.ts
-            /src/windows/**/*.test.ts
-            ${{ github.job == needs.changes.outputs.test_shard_job && runner.arch == 'X64' && needs.changes.outputs.test_x64_checkout && fromJSON(needs.changes.outputs.test_x64_checkout) || '' }}
+          sparse-checkout: *portable-paths
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           package-manager-cache: false
@@ -961,6 +970,9 @@ jobs:
             needs[needs.changes.outputs.test_shard_job].result == 'success' &&
             (needs.changes.outputs.tier == 'full' ||
              (needs.changes.outputs.tier == 'fast' && needs.test-source.result == 'success')) }}
+      SELECTED_PASSED: >-
+        ${{ needs.changes.outputs.tier == 'fast' && needs.changes.outputs.test_mode == 'selected' &&
+            needs[needs.changes.outputs.test_shard_job].result == 'success' && needs.test-source.result == 'skipped' }}
       REPORT_READY: >-
         ${{ needs['test-shard'].result == 'success' &&
             needs['test-shard'].outputs.reported == 'true' }}
@@ -988,16 +1000,17 @@ jobs:
             /*
             !/*/
             /.github/
-            ${{ env.SUITE_PASSED == 'true' && '/scripts/ci/' || '/scripts/' }}
+            ${{ (env.SUITE_PASSED == 'true' || (env.SELECTED_PASSED == 'true' && needs.changes.outputs.test_report_checkout)) && '/scripts/ci/' || '/scripts/' }}
             /scripts/lib/cli-process-environment.mjs
             /scripts/lib/test-projects.mjs
             /scripts/verify/source-tokens.mjs
             /src/
             ${{ env.SUITE_PASSED == 'true' && needs.changes.outputs.tier == 'fast' && '!/src/*/' || '' }}
-            /src/kernel/
-            ${{ env.SUITE_PASSED == 'true' && needs.changes.outputs.tier == 'full' && '!/src/**/*.test.ts' || '' }}
             /tests/
             ${{ env.SUITE_PASSED == 'true' && '!/tests/*/' || '' }}
+            ${{ env.SELECTED_PASSED == 'true' && needs.changes.outputs.test_report_checkout && fromJSON(needs.changes.outputs.test_report_checkout) || '' }}
+            /src/kernel/
+            ${{ env.SUITE_PASSED == 'true' && needs.changes.outputs.tier == 'full' && '!/src/**/*.test.ts' || '' }}
             /tests/support/
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: *prepare-report
@@ -1009,10 +1022,7 @@ jobs:
         id: npm-cache
         uses: ./.github/actions/npm-cache
         with:
-          reports-only: &report-tools >-
-            ${{ env.SUITE_PASSED == 'true' ||
-                (needs.changes.outputs.tier == 'fast' && needs.changes.outputs.test_mode == 'selected' &&
-                 env.SHARD_RESULT == 'success' && needs.test-source.result == 'skipped') }}
+          reports-only: &report-tools ${{ env.SUITE_PASSED == 'true' || env.SELECTED_PASSED == 'true' }}
           save: ${{ env.SUITE_PASSED }}
       - name: Run npm ci for portable reports
         if: *prepare-report
@@ -1056,7 +1066,7 @@ jobs:
           success() && !cancelled() &&
           needs.changes.outputs.tier == 'full'
         env:
-          NODE_OPTIONS: "--max-old-space-size=6144 --max-semi-space-size=32"
+          NODE_OPTIONS: "--max-old-space-size=6144 --max-semi-space-size=64"
         run: >-
           node --run test:ci:merge --
           --coverage.reportsDirectory=coverage

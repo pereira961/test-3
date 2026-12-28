@@ -23,6 +23,7 @@ import {
 } from "./scopes.mjs";
 import {
   SELECTION_CAP,
+  isTestHelperModule,
   planTestSelection,
   testShards,
 } from "./test-selection.mjs";
@@ -208,6 +209,11 @@ const owningLanes = (file, namedOnly = false) =>
       ),
     )
     .map(([owner]) => owner);
+
+const isUnscopedTestHelper = (path) =>
+  !isTestFile(path) &&
+  isTestHelperModule(path) &&
+  owningLanes(path).length === 0;
 
 /**
  * @param {import("./change-plan.d.mts").ChangePlanRequest} request
@@ -468,7 +474,7 @@ export function planChanges(request, repository) {
     }
   };
   let files = [];
-  let changedTests = new Map();
+  let commentsOnly = false;
   if (tier === "reused") {
     reasons.push(
       "Recent exact-SHA qualification reused; no fresh provider observation",
@@ -503,7 +509,7 @@ export function planChanges(request, repository) {
     }
     if (base) {
       files = repository.changedFiles(base, head);
-      const commentsOnly =
+      commentsOnly =
         event === "pull_request" &&
         request.commentMerge &&
         verifiedCommentRemovals(
@@ -528,7 +534,6 @@ export function planChanges(request, repository) {
                 isTestFileExcludedFromBuild(path)),
           );
         for (const file of files) classifyFile(file, base, head, routingOnly);
-        changedTests = readChangedTests(repository, head, files);
       }
     }
     if (event === "schedule") selected.code = true;
@@ -542,16 +547,23 @@ export function planChanges(request, repository) {
     packageChecks: selected.package,
     snapshot,
   });
-  const selectedTestsOnly =
+  const changedTests = commentsOnly
+    ? new Map()
+    : readChangedTests(repository, request.head, files);
+  const selectedTestInputsOnly =
     fastPullRequest &&
     testSelection.mode === "selected" &&
     files.length > 0 &&
-    files.every(
-      (path) => changedTests.has(path) && testSelection.files.includes(path),
+    files.every((path) =>
+      changedTests.has(path)
+        ? testSelection.files.includes(path)
+        : snapshot.has(path) && isUnscopedTestHelper(path),
     );
+  const selectedTestsOnly =
+    selectedTestInputsOnly && changedTests.size === files.length;
   const packageTestsOnly =
     selected.package &&
-    selectedTestsOnly &&
+    selectedTestInputsOnly &&
     !testSelection.files.includes(
       "tests/evaluation/package/nativeAotDiagnostics.test.ts",
     );
@@ -631,6 +643,7 @@ export function planChanges(request, repository) {
     testSelection,
     advertisedSchemaChecks:
       selected.code &&
+      !selectedTestInputsOnly &&
       !(
         fastPullRequest &&
         files.length > 0 &&
@@ -640,7 +653,8 @@ export function planChanges(request, repository) {
     appleSuites:
       selected.apple && selectedTestsOnly
         ? ["selected"]
-        : ghidraTestGate
+        : ghidraTestGate ||
+            (selectedTestInputsOnly && appleTestFiles.length > 0)
           ? ["tests"]
           : ["tests", "formats"],
     windowsTestFiles,

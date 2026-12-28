@@ -436,7 +436,9 @@ environment with `pip install --require-hashes -r` and set
 as not verified rather than passed; `REA_REQUIRE_SCHEMA_ENGINES=1` turns it
 into a failure. CI's build job sets it after uploading the build, using the
 runner's Go and a virtual environment cached by the requirements file's
-digest, so every code change runs every engine. The pre-push hook runs the
+digest. Fast PRs skip these engines for test files excluded from the build
+and for [selected tests and helpers](../testing-lanes.md#native-platform-baseline-in-ci).
+The pre-push hook runs the
 check, after a cached build, when the branch changes non-test files under
 `src/`, and refuses the push while the regenerated summaries are uncommitted.
 `--package-root=DIR` lists
@@ -1388,19 +1390,28 @@ attempt. A successful sweep requires both jobs and their nonempty reports;
 partial diagnostics and preflights do not establish complete mutation outcomes
 or qualify the release revision for mutation coverage.
 
-The build and deep static jobs need every test for platform detection, Knip
-and test discovery. Their checkout skips published images, videos, translation
-catalogs and release contribution records. Package verification keeps every
-tracked file for the repository skill snapshot.
+Static checks skip published images, videos and translation catalogs. They
+keep the release contribution JSON for formatting. Before checking comments,
+Git summarizes the staged changes against each baseline. This fetches missing
+versions together, including changed media, so the checker can read the old
+source without a separate request per file.
+
+The build and deep static jobs also skip release contribution records. They
+keep every test for platform detection, Knip and test discovery. Package
+verification keeps every tracked file for the repository skill snapshot.
 
 When fast CI runs the complete portable suite, the source-only projects start
-after classification, independently of build and static checks. Ten shards run
-the built-dependent tests after the build. The Linux x64 shard checks out and
-runs the tests listed in `LINUX_X64_BUILT_TEST_FILES`. The ARM64 shards split
-the remaining built tests. Selected runs use the fast ARM64 checkout when
-every selected test belongs to a built project. Selecting any source project
-keeps all test files, including those read by coverage checks. Full
-qualification keeps twelve complete Vitest shards with coverage. Neither tier
+after classification, independently of build and static checks. The source
+job and fast selections containing only source projects skip acceptance,
+boundary and process-global test files unless the provider capability or
+lifecycle checks reference them. The planner reads both case lists to keep
+those files available. Mixed selections keep every test.
+
+Ten shards run the built-dependent tests after the build. The Linux x64 shard
+checks out and runs the tests listed in `LINUX_X64_BUILT_TEST_FILES`. The
+ARM64 shards split the remaining built tests. Fast selections containing
+only built projects use the built checkout. Full qualification keeps twelve
+complete Vitest shards with coverage. Neither tier
 retries tests. Canonical project ownership lives in
 `scripts/lib/test-projects.mjs`, shared by Vitest, CI group execution, and
 development-test preparation. A test importing compiled
@@ -1648,6 +1659,14 @@ base and that neither side reaches a history boundary outside its ancestry.
 If either check fails, the job fetches the full history before comparing paths.
 The fallback keeps the same revision and sparse checkout.
 
+The classifier checks out its scripts, both provider case lists and, on fast
+PRs, the package files for the comment parser. For test sources, the hosted job
+uses Git 2.55 or newer to fetch each batch directly into the object store.
+It reads the merge first so an unchanged test is available when the planner
+also checks the PR head for platform gates. On older Git, fast PRs check out
+the whole working tree up front and use normal reads. Local planning still
+works with a regular checkout.
+
 Fast sweeps and pushes that compare against a successful scheduled run need
 the entire commit history to find a verified ancestor. The classifier fetches
 the current tree during checkout and the selected ancestor's tree when it
@@ -1683,6 +1702,11 @@ required-job tests alongside affected tests. The planner still applies the
 path rules to all jobs. A missing input or test owner, a change to job
 requirements in `scripts/ci/lanes.mjs`, or any other accompanying edit
 keeps the full portable suite.
+
+When a [test-only PR](../testing-lanes.md#native-platform-baseline-in-ci)
+includes helpers and only affected tests trigger macOS verification, fast CI
+keeps both native test phases and skips the Apple format verifiers. Direct
+Apple inputs still run the format checks.
 
 When tests alone trigger macOS verification for a Ghidra change, fast PRs
 with a selected portable suite run both native test phases and skip the
@@ -1760,8 +1784,9 @@ The PR falls back to the complete fast suite when it cannot decide:
   tests pin the code, category and retry class a refusal reports without
   importing it;
 - any other changed input is not traced, such as workflows, package metadata,
-  build and test-runner scripts, untraced `scripts/lib/` consumers, or unmapped
-  fixtures and data;
+  build and test-runner scripts, untraced `scripts/lib/` consumers, unmapped
+  fixtures and data, or a `.ts` helper under `tests/support/` with no test
+  consumer or declared test owner;
 - no test is selected;
 - more than 400 test files are selected;
 - a selected file has no single owning test project.
